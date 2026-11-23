@@ -31,6 +31,7 @@ import { ZoomableImageViewer } from '../../src/components/ZoomableImageViewer';
 import { SpecularTopRim, LiquidGlassCard } from '../../src/components/ui/NativeGlass';
 import { CampusBackground } from '../../src/components/CampusBackground';
 import { EventSectionRenderer, extractSectionText } from '../../src/components/events/EventSectionRenderer';
+import { resolveCanonicalEventTabs } from '../../src/utils/canonicalEvent';
 
 const api = new PublicApiClient();
 const dateText = (event: EventDetails) => formatEventDateRange(event.start_at, event.end_at) || 'Date to be announced';
@@ -131,7 +132,16 @@ export default function EventDetailsScreen() {
   // Synchronize internal state when rawId / initialEvent changes
   useEffect(() => {
     if (initialEvent) {
-      setEvent(initialEvent);
+      setEvent((current) => {
+        if (
+          current?.id === initialEvent.id &&
+          Array.isArray(current.event_content_sections) &&
+          current.event_content_sections.length > 0
+        ) {
+          return current;
+        }
+        return initialEvent;
+      });
     }
   }, [initialEvent]);
 
@@ -199,17 +209,8 @@ export default function EventDetailsScreen() {
   }, [load]);
 
   const sections = useMemo(() => {
-    const source = (event?.event_content_sections ?? []).slice().sort((a, b) => a.sort_order - b.sort_order);
-    const about = source.find(
-      (item) => /about|overview/i.test(item.title) || item.section_type.toUpperCase() === 'ABOUT',
-    );
-    const aboutContent = extractSectionText(about?.content) || event?.description || '';
-    return [
-      { id: 'about', title: 'About the Event', content: aboutContent },
-      ...source
-        .filter((item) => item !== about)
-        .map((item) => ({ id: item.id, title: item.title, content: item.content })),
-    ];
+    const tabs = resolveCanonicalEventTabs(event);
+    return tabs.map((t) => ({ id: t.id, title: t.label, content: t.content }));
   }, [event]);
 
   // Synchronize active section with pager

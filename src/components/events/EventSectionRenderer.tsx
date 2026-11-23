@@ -2,6 +2,7 @@ import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { colors, radii, typography } from '../../design/tokens';
 import { NativeIcon } from '../NativeIcon';
+import { extractCanonicalSectionText } from '../../utils/canonicalEvent';
 
 interface EventSectionRendererProps {
   content: unknown;
@@ -10,14 +11,8 @@ interface EventSectionRendererProps {
 }
 
 export function extractSectionText(content: unknown): string | null {
-  if (typeof content === 'string') return content.trim();
-  if (content && typeof content === 'object') {
-    const record = content as Record<string, unknown>;
-    for (const key of ['text', 'description', 'body', 'markdown']) {
-      if (typeof record[key] === 'string') return (record[key] as string).trim();
-    }
-  }
-  return null;
+  const text = extractCanonicalSectionText(content);
+  return text.length > 0 ? text : null;
 }
 
 export function EventSectionRenderer({ content, dark, loading = false }: EventSectionRendererProps) {

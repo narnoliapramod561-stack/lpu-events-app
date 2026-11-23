@@ -108,6 +108,7 @@ export interface SnapshotManifest {
     categories: string;
     event_details_dir: string;
     archive_catalogue?: string;
+    ads?: string;
   };
   meta: Record<string, unknown>;
 }

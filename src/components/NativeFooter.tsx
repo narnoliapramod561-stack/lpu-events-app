@@ -89,7 +89,7 @@ export function NativeFooter({ dark, onSelectCategories }: NativeFooterProps) {
 
         {/* Mission Statement matching student website exactly */}
         <Text style={[styles.description, { color: dark ? '#cbd5e1' : '#475569' }]}>
-          Your central hub for discovering and participating in the vibrant campus life at Lovely Professional University. Fully compliant with Google AdSense Programme Policies.
+          Your central hub for discovering and participating in the vibrant campus life at Lovely Professional University.
         </Text>
 
         {/* Two-Column Grid: Explore & Legal/Privacy (Exact layout of mobile website) */}

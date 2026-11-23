@@ -35,6 +35,9 @@ import {
   type TimelineFilter,
 } from '../features/eventHub';
 import { NativeIcon, type IconName } from './NativeIcon';
+import type { MasterAdsPlacementManifest } from '../shared/ads/adTypes.ts';
+import { interleaveGridAds, type InterleavedGridItem } from '../shared/ads/adInterleaver.ts';
+import { NativeAdGridCard } from './ads/NativeAdGridCard';
 
 const api = new PublicApiClient();
 const PAGE_SIZE = 9;
@@ -54,6 +57,7 @@ interface EventHubProps {
   trendingEvents: EventFeedItem[];
   categoryData: unknown;
   initialQuery?: string;
+  adsManifest?: MasterAdsPlacementManifest | null;
   onSelectEvent: (id: string) => void;
   onCategoriesLayout?: (y: number) => void;
   forcedTimeline?: TimelineFilter;
@@ -483,6 +487,7 @@ function EventHubComponent({
   trendingEvents,
   categoryData,
   initialQuery = '',
+  adsManifest,
   onSelectEvent,
   onCategoriesLayout,
   forcedTimeline,
@@ -708,6 +713,23 @@ function EventHubComponent({
     () => filteredEvents.slice(0, visibleCount),
     [filteredEvents, visibleCount],
   );
+
+  const isSearchingOrFiltering = Boolean(
+    debouncedQuery.trim().length >= 2 ||
+    category !== 'all' ||
+    subcategory ||
+    pricing !== 'ALL' ||
+    selectedDate ||
+    timeline !== 'all' ||
+    trending
+  );
+
+  const feedItems = useMemo<InterleavedGridItem<EventFeedItem>[]>(() => {
+    if (!adsManifest || !adsManifest.event_hub?.is_enabled) {
+      return visibleEvents.map((event) => ({ is_ad: false as const, event }));
+    }
+    return interleaveGridAds(visibleEvents, adsManifest, isSearchingOrFiltering);
+  }, [visibleEvents, adsManifest, isSearchingOrFiltering]);
 
   const renderEvent = useCallback(
     ({ item }: { item: EventFeedItem }) => (
@@ -1383,10 +1405,26 @@ function EventHubComponent({
 
       {/* Event Cards FlatList */}
       <FlatList
-        data={visibleEvents}
+        data={feedItems}
         scrollEnabled={false}
-        keyExtractor={(item) => item.id}
-        renderItem={renderEvent}
+        keyExtractor={(item, index) =>
+          item.is_ad && item.ad ? `ad-${item.ad.id}-${index}` : item.event!.id
+        }
+        renderItem={({ item }) => {
+          if (item.is_ad && item.ad) {
+            return <NativeAdGridCard ad={item.ad} />;
+          }
+          if (item.event) {
+            return (
+              <EventCard
+                event={item.event}
+                dark={dark}
+                onSelectEvent={onSelectEvent}
+              />
+            );
+          }
+          return null;
+        }}
         initialNumToRender={6}
         maxToRenderPerBatch={6}
         windowSize={5}

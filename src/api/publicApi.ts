@@ -1,4 +1,5 @@
 import { NativeCache } from '../cache/nativeCache.ts';
+import type { MasterAdsPlacementManifest } from '../shared/ads/adTypes.ts';
 import { extractEventId, isUuid, slugify } from '../utils/slug.ts';
 import type {
   ApiResult,
@@ -28,7 +29,12 @@ export const catalogueEventToFeedItem = (event: any): EventFeedItem => ({
   external_registration_url: event.external_registration_url || null,
   registration_format: event.registration_format || null,
   banner_media_id: null,
-  media_assets: event.poster_url ? { id: event.id, object_key: event.poster_url } : null,
+  media_assets: event.poster_url
+    ? {
+        id: event.id,
+        object_key: event.poster_url.replace(/^https?:\/\/[^\/]+\//, ''),
+      }
+    : null,
   status: 'PUBLISHED',
   deleted_at: null,
   organizations: event.organization_name ? { name: event.organization_name } : null,
@@ -108,7 +114,17 @@ const isCategoriesSnapshot = (value: unknown): value is CategoriesSnapshot =>
   typeof value.generated_at === 'string' &&
   typeof value.total_count === 'number' &&
   Array.isArray(value.categories);
+const isAdsManifest = (value: unknown): value is MasterAdsPlacementManifest =>
+  isRecord(value) &&
+  typeof value.version === 'string' &&
+  isRecord(value.hero_carousel) &&
+  isRecord(value.hero_strip) &&
+  isRecord(value.happening_today) &&
+  isRecord(value.event_hub) &&
+  isRecord(value.ads);
 const isDetails = (value: unknown): value is EventDetails => isEvent(value);
+const isSnapshotDetailPayload = (value: unknown): value is { event: EventDetails } =>
+  isRecord(value) && isRecord(value.event) && isEvent(value.event);
 
 function error(code: PublicApiError['code'], message: string, extra: Partial<PublicApiError> = {}): PublicApiError {
   return { code, message, ...extra };
@@ -480,8 +496,8 @@ export class PublicApiClient {
     return result;
   }
 
-  async getHomepageSnapshot(): Promise<ApiResult<HomepageSnapshot>> {
-    const manifest = await this.getSnapshotManifest();
+  async getHomepageSnapshot(forceRefresh = false): Promise<ApiResult<HomepageSnapshot>> {
+    const manifest = await this.getSnapshotManifest(forceRefresh);
     if (!manifest.data) return manifest as ApiResult<HomepageSnapshot>;
     this.snapshotRevision = manifest.data.revision;
     const result = await this.cached(`snapshot:homepage:${manifest.data.revision}`, isHomepageSnapshot, 24 * 60 * 60_000, () => this.request(`${PUBLIC_CONTENT_BASE_URL}/${manifest.data!.resources.homepage}`, isHomepageSnapshot), manifest.data.revision);
@@ -493,15 +509,15 @@ export class PublicApiClient {
     return result;
   }
 
-  async getHomepageWithSnapshot(): Promise<ApiResult<HomepageBundle>> {
-    const live = await this.getHomepage();
+  async getHomepageWithSnapshot(forceRefresh = false): Promise<ApiResult<HomepageBundle>> {
+    const live = await this.getHomepage(forceRefresh);
     if (live.data) return live;
-    const snapshot = await this.getHomepageSnapshot();
+    const snapshot = await this.getHomepageSnapshot(forceRefresh);
     return snapshot.data ? snapshot : live;
   }
 
-  async getEventsCatalogueSnapshot(): Promise<ApiResult<EventsCatalogueSnapshot>> {
-    const manifest = await this.getSnapshotManifest();
+  async getEventsCatalogueSnapshot(forceRefresh = false): Promise<ApiResult<EventsCatalogueSnapshot>> {
+    const manifest = await this.getSnapshotManifest(forceRefresh);
     if (!manifest.data) return manifest as ApiResult<EventsCatalogueSnapshot>;
     const result = await this.cached(`snapshot:catalogue:${manifest.data.revision}`, isCatalogueSnapshot, 24 * 60 * 60_000, () => this.request(`${PUBLIC_CONTENT_BASE_URL}/${manifest.data!.resources.catalogue}`, isCatalogueSnapshot), manifest.data.revision);
     if (result.data) {
@@ -528,13 +544,35 @@ export class PublicApiClient {
     );
   }
 
+  async getAdsManifest(forceRefresh = false): Promise<ApiResult<MasterAdsPlacementManifest>> {
+    const manifest = await this.getSnapshotManifest(forceRefresh);
+    if (!manifest.data) return manifest as unknown as ApiResult<MasterAdsPlacementManifest>;
+    const adsPath = manifest.data.resources.ads || `revisions/${manifest.data.revision}/ads-manifest.json`;
+    return this.cached(
+      `snapshot:ads:${manifest.data.revision}`,
+      isAdsManifest,
+      60_000,
+      () => this.request(`${PUBLIC_CONTENT_BASE_URL}/${adsPath}`, isAdsManifest),
+      manifest.data.revision,
+    );
+  }
+
   async getEventDetailsWithSnapshot(identifier: string): Promise<ApiResult<EventDetails>> {
     const snapshot = await this.getSnapshotManifest();
     if (snapshot.data) {
-      const detail = await this.request(`${PUBLIC_CONTENT_BASE_URL}/${snapshot.data.resources.event_details_dir.replace(/\/+$/, '')}/${encodeURIComponent(identifier)}.json`, isDetails);
-      if (detail.data) return detail;
+      const detailUrl = `${PUBLIC_CONTENT_BASE_URL}/${snapshot.data.resources.event_details_dir.replace(/\/+$/, '')}/${encodeURIComponent(identifier)}.json`;
+      const detail = await this.request(
+        detailUrl,
+        (val): val is { event: EventDetails } | EventDetails => isSnapshotDetailPayload(val) || isDetails(val)
+      );
+      if (detail.data) {
+        const unwrapped = 'event' in detail.data && (detail.data as any).event
+          ? ((detail.data as any).event as EventDetails)
+          : (detail.data as EventDetails);
+        return { data: unwrapped, error: null };
+      }
     }
-    return this.getEventDetails(identifier);
+    return { data: null, error: error('HTTP_ERROR', 'This event could not be found.', { status: 404 }) };
   }
 
   invalidate(): void {

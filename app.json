@@ -35,6 +35,8 @@
       "typedRoutes": true
     },
     "extra": {
+      "posthogKey": "phc_nfLoNMHojVuF8YEP6pttTyYYUFBLPmosBJuSyHnf8Ufe",
+      "posthogHost": "https://us.i.posthog.com",
       "router": {
         "asyncRoutes": {
           "web": true

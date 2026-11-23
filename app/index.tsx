@@ -16,6 +16,7 @@ import { SplashScreen } from '../src/components/SplashScreen';
 import { HomeHeader } from '../src/components/HomeHeader';
 import { NativeHeroCarousel } from '../src/components/NativeHeroCarousel';
 import { HappeningTodayNative } from '../src/components/HappeningTodayNative';
+import { NativeHeroStrip } from '../src/components/ads/NativeHeroStrip';
 import { EventHub } from '../src/components/EventHub';
 import { NativeFooter } from '../src/components/NativeFooter';
 import { MaintenanceView } from '../src/components/MaintenanceView';
@@ -23,12 +24,14 @@ import { SiteNoticeBanner } from '../src/components/SiteNoticeBanner';
 import { colors, glass, radii, spacing } from '../src/design/tokens';
 import { PublicApiClient, catalogueEventToFeedItem } from '../src/api/publicApi';
 import type { EventFeedItem, HomepageBundle } from '../src/api/types';
+import type { MasterAdsPlacementManifest } from '../src/shared/ads/adTypes.ts';
+import { interleaveCarouselAds } from '../src/shared/ads/adInterleaver.ts';
 import {
   normalizeCarouselItems,
   settingValue,
 } from '../src/features/homepageModels';
 import { useTheme } from '../src/theme/ThemeContext';
-import { isEventToday, type TimelineFilter } from '../src/features/eventHub';
+import { isEventToday, isEventFinished, type TimelineFilter } from '../src/features/eventHub';
 
 const api = new PublicApiClient();
 
@@ -67,6 +70,7 @@ export default function HomeScreen() {
   const { dark, toggleTheme } = useTheme();
   const insets = useSafeAreaInsets();
   const [bundle, setBundle] = useState<HomepageBundle | null>(null);
+  const [adsManifest, setAdsManifest] = useState<MasterAdsPlacementManifest | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -84,10 +88,14 @@ export default function HomeScreen() {
     setErrorMessage(null);
     setErrorCode(null);
     try {
-      const [homepageSnapshot, catalogueSnapshot] = await Promise.all([
-        api.getHomepageSnapshot(),
-        api.getEventsCatalogueSnapshot(),
+      const [homepageSnapshot, catalogueSnapshot, adsSnapshot] = await Promise.all([
+        api.getHomepageSnapshot(forceRefresh),
+        api.getEventsCatalogueSnapshot(forceRefresh),
+        api.getAdsManifest(forceRefresh),
       ]);
+      if (adsSnapshot.data) {
+        setAdsManifest(adsSnapshot.data);
+      }
       const result =
         homepageSnapshot.data &&
         catalogueSnapshot.data &&
@@ -134,7 +142,19 @@ export default function HomeScreen() {
     void loadHomepage();
   }, [loadHomepage]);
 
-  // Check Maintenance Mode
+  const carouselItems = useMemo(
+    () => normalizeCarouselItems(bundle?.carousel),
+    [bundle?.carousel],
+  );
+
+  const activeHeroStripAd = useMemo(() => {
+    if (!adsManifest?.hero_strip?.is_enabled || !adsManifest.hero_strip.selected_ad_id) return null;
+    return adsManifest.ads?.[adsManifest.hero_strip.selected_ad_id] || null;
+  }, [adsManifest]);
+
+  const interleavedCarouselItems = useMemo(() => {
+    return interleaveCarouselAds(carouselItems as any, adsManifest);
+  }, [carouselItems, adsManifest]);
   const maintenanceConfig = useMemo(() => {
     if (!bundle) return null;
     const setting = settingValue(bundle, 'platform_maintenance_mode');
@@ -155,22 +175,28 @@ export default function HomeScreen() {
   }, [bundle]);
 
   const featuredEvents = useMemo(
-    () =>
-      (bundle?.featured ?? []).flatMap((item) => {
+    () => {
+      const now = new Date();
+      return (bundle?.featured ?? []).flatMap((item) => {
         if (typeof item !== 'object' || item === null) return [];
         const candidate = 'events' in item ? (item as any).events : item;
-        return candidate && typeof candidate === 'object' ? [candidate as EventFeedItem] : [];
-      }),
+        return candidate && typeof candidate === 'object' && !isEventFinished(candidate as any, now)
+          ? [candidate as EventFeedItem]
+          : [];
+      });
+    },
     [bundle?.featured],
   );
 
   const todayEvents = useMemo(() => {
+    const now = new Date();
     const published = (bundle?.events ?? []).filter(
       (event) =>
         event &&
         event.status === 'PUBLISHED' &&
         !event.deleted_at &&
-        isEventToday(event.start_at, event.end_at),
+        isEventToday(event.start_at, event.end_at, now) &&
+        !isEventFinished(event, now),
     );
     return published.slice().sort((a, b) => {
       const aTime = a.start_at ? new Date(a.start_at).getTime() : 0;
@@ -179,10 +205,12 @@ export default function HomeScreen() {
     });
   }, [bundle?.events]);
 
-  const carouselItems = useMemo(
-    () => normalizeCarouselItems(bundle?.carousel),
-    [bundle?.carousel],
-  );
+  const trendingEvents = useMemo(() => {
+    const now = new Date();
+    return (bundle?.trending ?? []).filter(
+      (event) => event && !isEventFinished(event, now),
+    );
+  }, [bundle?.trending]);
 
   const finishSplash = useCallback(() => setSplashVisible(false), []);
   const handleSelectEvent = useCallback((id: string) => {
@@ -277,14 +305,18 @@ export default function HomeScreen() {
                 {!isSearching ? (
                   <>
                     <NativeHeroCarousel
-                      items={carouselItems}
+                      items={interleavedCarouselItems as any}
                       featuredEvents={featuredEvents}
                       dark={dark}
                       onSelectEvent={handleSelectEvent}
                     />
+                    {activeHeroStripAd && (
+                      <NativeHeroStrip ad={activeHeroStripAd} />
+                    )}
                     <HappeningTodayNative
                       events={todayEvents}
                       dark={dark}
+                      adsManifest={adsManifest}
                       onSelectEvent={handleSelectEvent}
                     />
                   </>
@@ -293,9 +325,10 @@ export default function HomeScreen() {
                 <EventHub
                   dark={dark}
                   initialEvents={bundle.events}
-                  trendingEvents={bundle.trending}
+                  trendingEvents={trendingEvents}
                   categoryData={bundle.categories}
                   initialQuery={eventHubQuery}
+                  adsManifest={adsManifest}
                   onSelectEvent={handleSelectEvent}
                   onCategoriesLayout={setCategoriesOffset}
                   forcedTimeline={forcedTimeline}

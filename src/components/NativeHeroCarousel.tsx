@@ -70,6 +70,20 @@ function NativeHeroCarouselComponent({
           duration: item.display_duration_ms || 5000,
         }];
       }
+      if ((item as any).item_type === 'ADVERTISEMENT') {
+        const ad = (item as any).injected_ad;
+        if (ad) {
+          return [{
+            id: item.id,
+            title: ad.name || 'Sponsored Promotion',
+            description: ad.sponsor_name ? `Presented by ${ad.sponsor_name}` : '',
+            image: ad.image_url ? { uri: ad.image_url } : require('../../assets/defaults/hero_default.webp'),
+            category: ad.badge_text?.trim() || 'SPONSORED',
+            ctaUrl: ad.redirect_url,
+            duration: item.display_duration_ms || 6000,
+          }];
+        }
+      }
       return item.media_assets ? [{
         id: item.id,
         title: item.custom_title?.trim() || 'Campus Spotlight',
