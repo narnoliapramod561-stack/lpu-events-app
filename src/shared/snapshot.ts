@@ -31,7 +31,6 @@ export interface SnapshotManifestResources {
   categories: string;            // e.g. "revisions/{revision}/categories.json"
   event_details_dir: string;     // e.g. "revisions/{revision}/event-details"
   archive_catalogue?: string;    // e.g. "revisions/{revision}/archive-catalogue.json"
-  ads?: string;                  // e.g. "revisions/{revision}/ads-manifest.json"
 }
 
 export interface SnapshotManifestMeta {
@@ -39,7 +38,6 @@ export interface SnapshotManifestMeta {
   past_event_count: number;
   category_count: number;
   carousel_count: number;
-  ad_count: number;
   payload_checksums?: Record<string, string>;
   db_resource_versions?: Record<string, number>;
   db_version_fingerprint?: string;
@@ -176,7 +174,6 @@ export const SNAPSHOT_PATHS = {
   revisionCategories: (rev: string) => `public-content/revisions/${rev}/categories.json`,
   revisionEventDetail: (rev: string, id: string) => `public-content/revisions/${rev}/event-details/${id}.json`,
   revisionArchiveCatalogue: (rev: string) => `public-content/revisions/${rev}/archive-catalogue.json`,
-  revisionAds: (rev: string) => `public-content/revisions/${rev}/ads-manifest.json`,
 };
 
 /**

@@ -13,13 +13,25 @@ export const isPaidEvent = (
   return false;
 };
 
-export const localDate = (input?: string | Date | number | null): string => {
-  if (!input) return '';
+const IST_OFFSET_MS = 330 * 60 * 1000;
+
+const toISTDate = (input?: string | Date | number | null): Date | null => {
+  if (!input) return null;
+  if (typeof input === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.trim())) {
+    const [y, m, d] = input.trim().split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d, 0, 0, 0, 0));
+  }
   const date = typeof input === 'string' || typeof input === 'number' ? new Date(input) : input;
-  if (Number.isNaN(date.getTime())) return '';
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
+  if (Number.isNaN(date.getTime())) return null;
+  return new Date(date.getTime() + IST_OFFSET_MS);
+};
+
+export const localDate = (input?: string | Date | number | null): string => {
+  const ist = toISTDate(input);
+  if (!ist) return '';
+  const year = ist.getUTCFullYear();
+  const month = String(ist.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(ist.getUTCDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
 };
 
@@ -55,8 +67,10 @@ export const isEventTomorrow = (
   endInput?: string | Date | number | null,
   now = new Date(),
 ): boolean => {
-  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-  return isEventOnDate(startInput, endInput, localDate(tomorrow));
+  const istNow = toISTDate(now);
+  if (!istNow) return false;
+  const tomorrowMs = Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate() + 1) - IST_OFFSET_MS;
+  return isEventOnDate(startInput, endInput, localDate(tomorrowMs));
 };
 
 export const isEventThisWeek = (
@@ -68,17 +82,13 @@ export const isEventThisWeek = (
   const start = new Date(startInput);
   if (Number.isNaN(start.getTime())) return false;
   const end = endInput ? new Date(endInput) : start;
-  const startOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-  const day = now.getDay();
+  const istNow = toISTDate(now);
+  if (!istNow) return false;
+  const startOfWeek = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate(), 0, 0, 0, 0) - IST_OFFSET_MS);
+  const day = istNow.getUTCDay();
   const daysUntilSunday = day === 0 ? 0 : 7 - day;
   const endOfWeek = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate() + daysUntilSunday,
-    23,
-    59,
-    59,
-    999,
+    Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate() + daysUntilSunday, 23, 59, 59, 999) - IST_OFFSET_MS,
   );
   return start <= endOfWeek && end >= startOfWeek;
 };
@@ -92,10 +102,12 @@ export const isEventThisWeekend = (
   const start = new Date(startInput);
   if (Number.isNaN(start.getTime())) return false;
   const end = endInput ? new Date(endInput) : start;
-  const day = now.getDay();
+  const istNow = toISTDate(now);
+  if (!istNow) return false;
+  const day = istNow.getUTCDay();
   const daysUntilSat = day === 6 ? 0 : day === 0 ? -1 : 6 - day;
-  const startOfSat = new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysUntilSat, 0, 0, 0, 0);
-  const endOfSun = new Date(startOfSat.getFullYear(), startOfSat.getMonth(), startOfSat.getDate() + 1, 23, 59, 59, 999);
+  const startOfSat = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate() + daysUntilSat, 0, 0, 0, 0) - IST_OFFSET_MS);
+  const endOfSun = new Date(startOfSat.getTime() + 2 * 24 * 60 * 60 * 1000 - 1);
   return start <= endOfSun && end >= startOfSat;
 };
 
@@ -110,8 +122,8 @@ export const isEventFinished = (
   if (event.end_at) {
     if (typeof event.end_at === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(event.end_at.trim())) {
       const parts = event.end_at.trim().split('-');
-      const endOfDay = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10), 23, 59, 59, 999);
-      return endOfDay.getTime() < nowMs;
+      const endOfDayMs = Date.UTC(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10), 23, 59, 59, 999) - IST_OFFSET_MS;
+      return endOfDayMs < nowMs;
     }
     const end = typeof event.end_at === 'string' || typeof event.end_at === 'number'
       ? new Date(event.end_at)
@@ -123,8 +135,8 @@ export const isEventFinished = (
 
   if (typeof event.start_at === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(event.start_at.trim())) {
     const parts = event.start_at.trim().split('-');
-    const endOfDay = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10), 23, 59, 59, 999);
-    return endOfDay.getTime() < nowMs;
+    const endOfDayMs = Date.UTC(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10), 23, 59, 59, 999) - IST_OFFSET_MS;
+    return endOfDayMs < nowMs;
   }
 
   const start = typeof event.start_at === 'string' || typeof event.start_at === 'number'
@@ -182,13 +194,13 @@ export const sortUpcoming = (events: EventFeedItem[]): EventFeedItem[] =>
   });
 
 export const formatEventDateRange = (startValue: string, endValue?: string | null): string => {
-  const start = new Date(startValue);
-  if (Number.isNaN(start.getTime())) return '';
-  const format = (value: Date) => `${String(value.getDate()).padStart(2, '0')}/${String(value.getMonth() + 1).padStart(2, '0')}/${value.getFullYear()}`;
+  const start = toISTDate(startValue);
+  if (!start) return '';
+  const format = (value: Date) => `${String(value.getUTCDate()).padStart(2, '0')}/${String(value.getUTCMonth() + 1).padStart(2, '0')}/${value.getUTCFullYear()}`;
   if (!endValue) return format(start);
-  const end = new Date(endValue);
-  if (Number.isNaN(end.getTime())) return format(start);
-  return start.getFullYear() === end.getFullYear() && start.getMonth() === end.getMonth() && start.getDate() === end.getDate()
+  const end = toISTDate(endValue);
+  if (!end) return format(start);
+  return start.getUTCFullYear() === end.getUTCFullYear() && start.getUTCMonth() === end.getUTCMonth() && start.getUTCDate() === end.getUTCDate()
     ? format(start)
     : `${format(start)} – ${format(end)}`;
 };
@@ -198,11 +210,10 @@ export const formatEventDateRange = (startValue: string, endValue?: string | nul
  * (e.g., '03:00 PM', '09:05 AM', '12:00 PM', '12:00 AM').
  */
 export const formatEventTime = (dateInput?: string | Date | number | null): string => {
-  if (!dateInput) return '';
-  const d = typeof dateInput === 'string' || typeof dateInput === 'number' ? new Date(dateInput) : dateInput;
-  if (Number.isNaN(d.getTime())) return '';
-  let hours = d.getHours();
-  const minutes = d.getMinutes();
+  const d = toISTDate(dateInput);
+  if (!d) return '';
+  let hours = d.getUTCHours();
+  const minutes = d.getUTCMinutes();
   const period = hours >= 12 ? 'PM' : 'AM';
   hours = hours % 12;
   if (hours === 0) hours = 12;

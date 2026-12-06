@@ -16,16 +16,13 @@ import { SplashScreen } from '../src/components/SplashScreen';
 import { HomeHeader } from '../src/components/HomeHeader';
 import { NativeHeroCarousel } from '../src/components/NativeHeroCarousel';
 import { HappeningTodayNative } from '../src/components/HappeningTodayNative';
-import { NativeHeroStrip } from '../src/components/ads/NativeHeroStrip';
 import { EventHub } from '../src/components/EventHub';
 import { NativeFooter } from '../src/components/NativeFooter';
 import { MaintenanceView } from '../src/components/MaintenanceView';
 import { SiteNoticeBanner } from '../src/components/SiteNoticeBanner';
 import { colors, glass, radii, spacing } from '../src/design/tokens';
-import { PublicApiClient, catalogueEventToFeedItem } from '../src/api/publicApi';
+import { PublicApiClient } from '../src/api/publicApi';
 import type { EventFeedItem, HomepageBundle } from '../src/api/types';
-import type { MasterAdsPlacementManifest } from '../src/shared/ads/adTypes.ts';
-import { interleaveCarouselAds } from '../src/shared/ads/adInterleaver.ts';
 import {
   normalizeCarouselItems,
   settingValue,
@@ -70,7 +67,6 @@ export default function HomeScreen() {
   const { dark, toggleTheme } = useTheme();
   const insets = useSafeAreaInsets();
   const [bundle, setBundle] = useState<HomepageBundle | null>(null);
-  const [adsManifest, setAdsManifest] = useState<MasterAdsPlacementManifest | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -88,41 +84,25 @@ export default function HomeScreen() {
     setErrorMessage(null);
     setErrorCode(null);
     try {
-      const [homepageSnapshot, catalogueSnapshot, adsSnapshot] = await Promise.all([
-        api.getHomepageSnapshot(forceRefresh),
-        api.getEventsCatalogueSnapshot(forceRefresh),
-        api.getAdsManifest(forceRefresh),
-      ]);
-      if (adsSnapshot.data) {
-        setAdsManifest(adsSnapshot.data);
-      }
-      const result =
-        homepageSnapshot.data &&
-        catalogueSnapshot.data &&
-        homepageSnapshot.data.revision === catalogueSnapshot.data.revision
-          ? {
-              ...homepageSnapshot,
-              data: {
-                ...homepageSnapshot.data,
-                events: catalogueSnapshot.data.events.map(catalogueEventToFeedItem),
-              },
-            }
-          : await api.getHomepage(forceRefresh);
+      const snapshotResult = await api.getHomepageBundleFromSnapshot(forceRefresh);
+      const result = snapshotResult.data
+        ? snapshotResult
+        : await api.getHomepage(forceRefresh);
       if (result.data) {
         setBundle(result.data);
         setLoading(false);
         if (result.stale && !forceRefresh) {
-          void api.getHomepage(true).then((fresh) => {
+          void api.getHomepageBundleFromSnapshot(true).then((fresh) => {
             if (fresh.data && !fresh.notModified) {
               setBundle(fresh.data);
             }
           });
         }
       } else {
-        // Offline fallback: try static snapshot if live API failed
-        const snapshotResult = await api.getHomepageSnapshot();
-        if (snapshotResult.data) {
-          setBundle(snapshotResult.data);
+        // Offline fallback: try static homepage snapshot if both bundle and live API failed
+        const fallbackSnapshot = await api.getHomepageSnapshot();
+        if (fallbackSnapshot.data) {
+          setBundle(fallbackSnapshot.data);
           setLoading(false);
         } else {
           setErrorMessage(result.error?.message || 'Unable to load events');
@@ -147,14 +127,6 @@ export default function HomeScreen() {
     [bundle?.carousel],
   );
 
-  const activeHeroStripAd = useMemo(() => {
-    if (!adsManifest?.hero_strip?.is_enabled || !adsManifest.hero_strip.selected_ad_id) return null;
-    return adsManifest.ads?.[adsManifest.hero_strip.selected_ad_id] || null;
-  }, [adsManifest]);
-
-  const interleavedCarouselItems = useMemo(() => {
-    return interleaveCarouselAds(carouselItems as any, adsManifest);
-  }, [carouselItems, adsManifest]);
   const maintenanceConfig = useMemo(() => {
     if (!bundle) return null;
     const setting = settingValue(bundle, 'platform_maintenance_mode');
@@ -305,18 +277,14 @@ export default function HomeScreen() {
                 {!isSearching ? (
                   <>
                     <NativeHeroCarousel
-                      items={interleavedCarouselItems as any}
+                      items={carouselItems}
                       featuredEvents={featuredEvents}
                       dark={dark}
                       onSelectEvent={handleSelectEvent}
                     />
-                    {activeHeroStripAd && (
-                      <NativeHeroStrip ad={activeHeroStripAd} />
-                    )}
                     <HappeningTodayNative
                       events={todayEvents}
                       dark={dark}
-                      adsManifest={adsManifest}
                       onSelectEvent={handleSelectEvent}
                     />
                   </>
@@ -328,7 +296,6 @@ export default function HomeScreen() {
                   trendingEvents={trendingEvents}
                   categoryData={bundle.categories}
                   initialQuery={eventHubQuery}
-                  adsManifest={adsManifest}
                   onSelectEvent={handleSelectEvent}
                   onCategoriesLayout={setCategoriesOffset}
                   forcedTimeline={forcedTimeline}

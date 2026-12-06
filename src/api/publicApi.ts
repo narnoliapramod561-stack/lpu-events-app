@@ -1,5 +1,4 @@
 import { NativeCache } from '../cache/nativeCache.ts';
-import type { MasterAdsPlacementManifest } from '../shared/ads/adTypes.ts';
 import { extractEventId, isUuid, slugify } from '../utils/slug.ts';
 import type {
   ApiResult,
@@ -114,14 +113,6 @@ const isCategoriesSnapshot = (value: unknown): value is CategoriesSnapshot =>
   typeof value.generated_at === 'string' &&
   typeof value.total_count === 'number' &&
   Array.isArray(value.categories);
-const isAdsManifest = (value: unknown): value is MasterAdsPlacementManifest =>
-  isRecord(value) &&
-  typeof value.version === 'string' &&
-  isRecord(value.hero_carousel) &&
-  isRecord(value.hero_strip) &&
-  isRecord(value.happening_today) &&
-  isRecord(value.event_hub) &&
-  isRecord(value.ads);
 const isDetails = (value: unknown): value is EventDetails => isEvent(value);
 const isSnapshotDetailPayload = (value: unknown): value is { event: EventDetails } =>
   isRecord(value) && isRecord(value.event) && isEvent(value.event);
@@ -490,23 +481,93 @@ export class PublicApiClient {
   }
 
   async getSnapshotManifest(forceRefresh = false): Promise<ApiResult<SnapshotManifest>> {
-    if (forceRefresh) await this.cache.remove('snapshot:manifest');
-    const result = await this.cached('snapshot:manifest', isManifest, 60_000, () => this.request(`${PUBLIC_CONTENT_BASE_URL}/manifest.json`, isManifest));
-    if (result.data) this.snapshotRevision = result.data.revision;
-    return result;
+    if (forceRefresh) {
+      await this.cache.remove('snapshot:manifest');
+    } else {
+      const memCached = await this.cache.read('snapshot:manifest', isManifest, { allowStale: false });
+      if (memCached && !memCached.stale) {
+        this.snapshotRevision = memCached.data.revision;
+        return { data: memCached.data, error: null, fromCache: true };
+      }
+    }
+
+    return this.singleFlight<SnapshotManifest>(`snapshot:manifest:${forceRefresh ? 'fresh' : 'default'}`, async () => {
+      const staleCached = forceRefresh
+        ? null
+        : await this.cache.read('snapshot:manifest', isManifest, { allowStale: true });
+
+      const manifestUrl = `${PUBLIC_CONTENT_BASE_URL}/manifest.json${forceRefresh ? `?t=${Date.now()}` : ''}`;
+      const result = await this.request(
+        manifestUrl,
+        isManifest,
+        forceRefresh ? undefined : staleCached?.revision,
+        staleCached?.data,
+        true
+      );
+
+      if (result.error === null && result.data) {
+        this.snapshotRevision = result.data.revision;
+        await this.cache.write(
+          'snapshot:manifest',
+          result.data,
+          60_000,
+          60_000,
+          result.etag || result.data.revision
+        );
+        return {
+          data: result.data,
+          error: null,
+          fromCache: result.notModified ? true : false,
+          notModified: result.notModified,
+        };
+      }
+
+      if (staleCached && !forceRefresh) {
+        this.snapshotRevision = staleCached.data.revision;
+        return { data: staleCached.data, error: null, fromCache: true, stale: true };
+      }
+
+      return {
+        data: null,
+        error: result.error ?? error('NETWORK_ERROR', 'Unable to fetch snapshot manifest.'),
+      };
+    });
   }
 
-  async getHomepageSnapshot(forceRefresh = false): Promise<ApiResult<HomepageSnapshot>> {
-    const manifest = await this.getSnapshotManifest(forceRefresh);
-    if (!manifest.data) return manifest as ApiResult<HomepageSnapshot>;
-    this.snapshotRevision = manifest.data.revision;
-    const result = await this.cached(`snapshot:homepage:${manifest.data.revision}`, isHomepageSnapshot, 24 * 60 * 60_000, () => this.request(`${PUBLIC_CONTENT_BASE_URL}/${manifest.data!.resources.homepage}`, isHomepageSnapshot), manifest.data.revision);
+  async getHomepageSnapshot(
+    forceRefresh = false,
+    manifestOverride?: SnapshotManifest
+  ): Promise<ApiResult<HomepageSnapshot>> {
+    let manifestData = manifestOverride;
+    let manifestStale = false;
+    if (!manifestData) {
+      const manifest = await this.getSnapshotManifest(forceRefresh);
+      if (!manifest.data) return manifest as ApiResult<HomepageSnapshot>;
+      manifestData = manifest.data;
+      manifestStale = Boolean(manifest.stale);
+    }
+    this.snapshotRevision = manifestData.revision;
+    const result = await this.cached(
+      `snapshot:homepage:${manifestData.revision}`,
+      isHomepageSnapshot,
+      24 * 60 * 60_000,
+      () =>
+        this.request(
+          `${PUBLIC_CONTENT_BASE_URL}/${manifestData!.resources.homepage}`,
+          isHomepageSnapshot,
+          undefined,
+          undefined,
+          forceRefresh
+        ),
+      manifestData.revision,
+      forceRefresh
+    );
     if (result.data) {
       PublicApiClient.registerFeedItems(result.data.events);
       PublicApiClient.registerFeedItems(result.data.trending);
       PublicApiClient.registerFeedItems(result.data.featured.map((f: any) => f?.events || f));
     }
-    return result;
+    return manifestStale && result.data ? { ...result, stale: true } : result;
   }
 
   async getHomepageWithSnapshot(forceRefresh = false): Promise<ApiResult<HomepageBundle>> {
@@ -516,14 +577,65 @@ export class PublicApiClient {
     return snapshot.data ? snapshot : live;
   }
 
-  async getEventsCatalogueSnapshot(forceRefresh = false): Promise<ApiResult<EventsCatalogueSnapshot>> {
-    const manifest = await this.getSnapshotManifest(forceRefresh);
-    if (!manifest.data) return manifest as ApiResult<EventsCatalogueSnapshot>;
-    const result = await this.cached(`snapshot:catalogue:${manifest.data.revision}`, isCatalogueSnapshot, 24 * 60 * 60_000, () => this.request(`${PUBLIC_CONTENT_BASE_URL}/${manifest.data!.resources.catalogue}`, isCatalogueSnapshot), manifest.data.revision);
+  async getEventsCatalogueSnapshot(
+    forceRefresh = false,
+    manifestOverride?: SnapshotManifest
+  ): Promise<ApiResult<EventsCatalogueSnapshot>> {
+    let manifestData = manifestOverride;
+    let manifestStale = false;
+    if (!manifestData) {
+      const manifest = await this.getSnapshotManifest(forceRefresh);
+      if (!manifest.data) return manifest as ApiResult<EventsCatalogueSnapshot>;
+      manifestData = manifest.data;
+      manifestStale = Boolean(manifest.stale);
+    }
+    const result = await this.cached(
+      `snapshot:catalogue:${manifestData.revision}`,
+      isCatalogueSnapshot,
+      24 * 60 * 60_000,
+      () =>
+        this.request(
+          `${PUBLIC_CONTENT_BASE_URL}/${manifestData!.resources.catalogue}`,
+          isCatalogueSnapshot,
+          undefined,
+          undefined,
+          forceRefresh
+        ),
+      manifestData.revision,
+      forceRefresh
+    );
     if (result.data) {
       PublicApiClient.registerFeedItems(result.data.events);
     }
-    return result;
+    return manifestStale && result.data ? { ...result, stale: true } : result;
+  }
+
+  async getHomepageBundleFromSnapshot(forceRefresh = false): Promise<ApiResult<HomepageBundle>> {
+    const manifest = await this.getSnapshotManifest(forceRefresh);
+    if (!manifest.data) {
+      return { data: null, error: manifest.error };
+    }
+    const [homepageSnapshot, catalogueSnapshot] = await Promise.all([
+      this.getHomepageSnapshot(forceRefresh, manifest.data),
+      this.getEventsCatalogueSnapshot(forceRefresh, manifest.data),
+    ]);
+    if (homepageSnapshot.data && catalogueSnapshot.data) {
+      const merged: HomepageBundle = {
+        ...homepageSnapshot.data,
+        events: catalogueSnapshot.data.events.map(catalogueEventToFeedItem),
+      };
+      PublicApiClient.registerFeedItems(merged.events);
+      return {
+        data: merged,
+        error: null,
+        fromCache: Boolean(homepageSnapshot.fromCache && catalogueSnapshot.fromCache),
+        stale: Boolean(manifest.stale || homepageSnapshot.stale || catalogueSnapshot.stale),
+      };
+    }
+    return {
+      data: null,
+      error: homepageSnapshot.error || catalogueSnapshot.error || error('NETWORK_ERROR', 'Snapshot bundle unavailable.'),
+    };
   }
 
   async getEventsCatalogueWithSnapshot(): Promise<ApiResult<EventsCatalogueSnapshot>> {
@@ -540,19 +652,6 @@ export class PublicApiClient {
       isCategoriesSnapshot,
       24 * 60 * 60_000,
       () => this.request(`${PUBLIC_CONTENT_BASE_URL}/${manifest.data!.resources.categories}`, isCategoriesSnapshot),
-      manifest.data.revision,
-    );
-  }
-
-  async getAdsManifest(forceRefresh = false): Promise<ApiResult<MasterAdsPlacementManifest>> {
-    const manifest = await this.getSnapshotManifest(forceRefresh);
-    if (!manifest.data) return manifest as unknown as ApiResult<MasterAdsPlacementManifest>;
-    const adsPath = manifest.data.resources.ads || `revisions/${manifest.data.revision}/ads-manifest.json`;
-    return this.cached(
-      `snapshot:ads:${manifest.data.revision}`,
-      isAdsManifest,
-      60_000,
-      () => this.request(`${PUBLIC_CONTENT_BASE_URL}/${adsPath}`, isAdsManifest),
       manifest.data.revision,
     );
   }

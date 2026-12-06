@@ -22,14 +22,10 @@ import { eventImageSource } from '../features/homepageModels';
 import { formatEventTime as formatTime, formatEventTimeRange } from '../features/eventHub';
 import { NativeIcon } from './NativeIcon';
 import { GlassSheen, SpecularTopRim } from './ui/NativeGlass';
-import type { MasterAdsPlacementManifest } from '../shared/ads/adTypes.ts';
-import { interleaveReelAds, type InterleavedReelItem } from '../shared/ads/adInterleaver.ts';
-import { NativeAdReelCard } from './ads/NativeAdReelCard';
 
 interface HappeningTodayNativeProps {
   events: EventFeedItem[];
   dark: boolean;
-  adsManifest?: MasterAdsPlacementManifest | null;
   onSelectEvent: (id: string) => void;
   onViewAll?: () => void;
 }
@@ -195,7 +191,6 @@ const EventCard = memo(function EventCard({
 function HappeningTodayNativeComponent({
   events,
   dark,
-  adsManifest,
   onSelectEvent,
   onViewAll,
 }: HappeningTodayNativeProps) {
@@ -203,7 +198,7 @@ function HappeningTodayNativeComponent({
   const insets = useSafeAreaInsets();
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const cardWidth = Math.min(380, Math.round(windowWidth * 0.85));
-  const listRef = useRef<FlatList<InterleavedReelItem<EventFeedItem>>>(null);
+  const listRef = useRef<FlatList<EventFeedItem>>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   // Dynamic Content-Adaptive Sheet Measurement & Scroll Coordination
@@ -255,13 +250,7 @@ function HappeningTodayNativeComponent({
     setContentHeight(rounded);
   }, []);
 
-  const items = useMemo(() => {
-    const rawSliced = events.slice(0, 10);
-    if (!adsManifest || !adsManifest.happening_today?.is_enabled) {
-      return rawSliced.map((event) => ({ is_ad: false as const, event }));
-    }
-    return interleaveReelAds(rawSliced, adsManifest);
-  }, [events, adsManifest]);
+  const items = useMemo(() => events.slice(0, 10), [events]);
 
   const handleOpenViewAll = () => {
     setIsModalOpen(true);
@@ -344,27 +333,19 @@ function HappeningTodayNativeComponent({
         snapToInterval={cardWidth + 14}
         snapToAlignment="start"
         decelerationRate="fast"
-        keyExtractor={(item) => (item.is_ad && item.ad ? `ad-${item.ad.id}` : item.event!.id)}
+        keyExtractor={(item) => item.id}
         contentContainerStyle={styles.listContent}
         initialNumToRender={3}
         maxToRenderPerBatch={4}
         windowSize={5}
-        renderItem={({ item }) => {
-          if (item.is_ad && item.ad) {
-            return <NativeAdReelCard ad={item.ad} />;
-          }
-          if (item.event) {
-            return (
-              <EventCard
-                event={item.event}
-                dark={dark}
-                cardWidth={cardWidth}
-                onPress={() => onSelectEvent(item.event!.id)}
-              />
-            );
-          }
-          return null;
-        }}
+        renderItem={({ item }) => (
+          <EventCard
+            event={item}
+            dark={dark}
+            cardWidth={cardWidth}
+            onPress={() => onSelectEvent(item.id)}
+          />
+        )}
         ListFooterComponent={
           events.length > items.length ? (
             <Pressable
